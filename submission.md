@@ -2,16 +2,23 @@
 
 ### FooBaTic Case Study &mdash; DDD Project
 
-```latex {cmd=true, hide=true, run_on_save=true, modify_source=true}
-\documentclass{standalone}
-\begin{document}
-  Hello world!
-\end{document}
+#### abc.) Entity-Aggregate Diagram
+
+![](./assets/export/entity-aggregate-diagram.pdf)
+
+#### g.) Specifications
+
+> Each client cannot reserve tickets for more than 2500 €
+
+This constraint can be enforced using the `ReservationSpecification` class, since it cannot be enforced locally to a single reservation instance and requires knowledge of the client's total reservations. Conceptually:
+
+```puml
+@startuml
+class           ReservationSpecification  <<specification>>
+ReservationSpecification : +isAllowedToPlaceReservation(reservation: Reservation): boolean
+@enduml
 ```
 
-<!-- code_chunk_output -->
-
-![](../tmp/crossnote_pdf-d-ckFb0A/2b7ce2e7414efa3de9bb01dab8d2f552_1.svg)
-
-
-<!-- /code_chunk_output -->
+```ocl
+TODO
+```

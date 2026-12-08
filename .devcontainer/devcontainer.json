@@ -31,7 +31,8 @@
             "savePathReplacementPairs": null
           }
         ],
-        "markdown-preview-enhanced.enableScriptExecution": true
+        "markdown-preview-enhanced.enableScriptExecution": true,
+        "markdown-preview-enhanced.plantumlServer": "https://kroki.io/plantuml/svg/"
       },
 
       // Add the IDs of extensions you want installed when the container is created.
