@@ -4,10 +4,12 @@ body {
 }
 
 .markdown-preview.markdown-preview {
-
+  > p:has(> style) {
+    display: none;
+  }
   .pagebreak { 
     page-break-before: always; 
   }
-  /* Styles for the markdown document */
 
+  /* Styles for the markdown document */
 }
