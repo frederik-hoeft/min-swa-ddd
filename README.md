@@ -2,6 +2,8 @@
 
 A template for setting up a Markdown Preview Enhanced environment using a Dev Container, with support for SCSS styling, HTML export, and PDF generation.
 
+*see [Markdown Preview Enhanced docs](https://shd101wyy.github.io/markdown-preview-enhanced/#/)*
+
 ## Quick Start
 
 1. When prompted, select **Reopen in Container** (or run `Dev Containers: Reopen in Container` from the command palette). This builds the container and installs all required extensions automatically.

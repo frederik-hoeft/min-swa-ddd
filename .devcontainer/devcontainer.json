@@ -30,7 +30,8 @@
             "savePath": null,
             "savePathReplacementPairs": null
           }
-        ]
+        ],
+        "markdown-preview-enhanced.enableScriptExecution": true
       },
 
       // Add the IDs of extensions you want installed when the container is created.
