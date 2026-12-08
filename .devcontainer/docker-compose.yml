@@ -1,0 +1,16 @@
+services:
+  markdown-full:
+    container_name: markdown-full
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+    volumes:
+      - ..:/workspace:cached
+      - zsh-history:/home/vscode/.local/share/zsh-history
+    init: true
+    environment:
+      DISPLAY: host.docker.internal:0
+    command: sleep infinity
+
+volumes:
+  zsh-history:

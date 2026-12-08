@@ -1,0 +1,13 @@
+body {
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
+.markdown-preview.markdown-preview {
+
+  .pagebreak { 
+    page-break-before: always; 
+  }
+  /* Styles for the markdown document */
+
+}
