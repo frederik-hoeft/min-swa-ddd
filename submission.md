@@ -59,7 +59,7 @@ Diagram notes/justifications:
 
 <div class="centered">
 
-```latex {cmd=true, hide=true, run_on_save=false, modify_source=false}
+```latex {cmd=true, hide=true, run_on_save=true, modify_source=true}
 \documentclass{standalone}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
@@ -94,7 +94,7 @@ Diagram notes/justifications:
 
 <!-- code_chunk_output -->
 
-![](../tmp/crossnote_pdf-d-4eUnOj/390de2b403c3f1005db5ddfeb6a67c1f_1.svg)
+![](../tmp/crossnote_pdf-d-9q1yfe/b00ff91fd550b9ee29f0abfc28c4b818_1.svg)
 
 
 <!-- /code_chunk_output -->
@@ -201,7 +201,9 @@ Implements the transactional outbox for use cases 2 and 4:
 @startuml
 interface RandomSource <<gateway>>
 RandomSource : +nextInt(bound: Integer): Integer
+@enduml
 
+@startuml
 interface MailGateway <<gateway>>
 MailGateway : +send(to: EmailAddress, subject: String, body: String, attachments: Ticket[]): void
 @enduml
@@ -287,8 +289,8 @@ Assigns a new UUID, sets the status to `new`, snapshots `unitPrice` from `Ticket
 
 ```puml
 @startuml
-class TicketInventoryFactory  <<factory>>
-TicketInventoryFactory : + create(match: Match, capacity: Integer, category: TicketCategory, ticketPrice: Money, reservationDeadline: DateTime, paymentDeadline: DateTime): TicketInventory
+class TicketInventoryFactory <<factory>>
+TicketInventoryFactory : + create(match: Match, capacity: Integer, category: TicketCategory, ticketPrice: Money,\n        reservationDeadline: DateTime, paymentDeadline: DateTime): TicketInventory
 @enduml
 ```
 
