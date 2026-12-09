@@ -94,7 +94,7 @@ Diagram notes/justifications:
 
 <!-- code_chunk_output -->
 
-![](../tmp/crossnote_pdf-d-9q1yfe/b00ff91fd550b9ee29f0abfc28c4b818_1.svg)
+![](../tmp/crossnote_pdf-d-9q1yfe/164277778fe5eec4db56100820dabc58_1.svg)
 
 
 <!-- /code_chunk_output -->
@@ -199,12 +199,12 @@ Implements the transactional outbox for use cases 2 and 4:
 
 ```puml
 @startuml
-interface RandomSource <<gateway>>
+interface RandomSource
 RandomSource : +nextInt(bound: Integer): Integer
 @enduml
 
 @startuml
-interface MailGateway <<gateway>>
+interface MailGateway
 MailGateway : +send(to: EmailAddress, subject: String, body: String, attachments: Ticket[]): void
 @enduml
 ```
