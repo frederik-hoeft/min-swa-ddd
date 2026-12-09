@@ -39,11 +39,11 @@ Entity overview:
   - the price per ticket is individually configurable for each ticket inventory (where the ordering of ticket prices should match the corresponding price categories in the stadium). But different matches may still have different prices even if the categories stay the same. For example: a final match may have higher prices than a group stage match for the same seat/pricing category.
 - `Reservation` - represents the "connection table" between a `Client` and a `TicketInventory`, tracking the number of *requested* tickets for the specific category (= inventory instance).
 - `Ticket` - represents an individual *materialized* ticket that has been issued/sold for a specific reservation (only possible after the reservation has been accepted/won the lottery and payment has been completed).
-- `Notification` - a transactional outbox to ensure that notification emails are successfully sent at most once for each relevant domain event, tracks delivery attempts and status for each notification.
+- `Notification` - a transactional outbox to ensure that notification emails are sent at least once for each relevant domain event, tracks delivery attempts and status for each notification, and ensures that successfully sent notifications are not sent again.
 
 Diagram notes/justifications:
-- `Reservation::totalPrice` represents a snapshot of the `Reservation::ticketCount * TicketInventory::ticketPrice` taken at the time the reservation was placed, to ensure the total price remains consistent even if the ticket price changes later (since reservation \(\approx\) an order that has been placed).
-- We need the `Notification` aggregate as a sort of transactional outbox to ensure that notification emails are successfully sent at most once for each relevant domain event. We assume a `NotificationService` is executed periodically to process process, e.g., reservations for ticket inventories after the payment deadline has passed. This transactional outbox avoids sending the same email multiple times for the same event.
+- `Reservation::unitPrice` represents a snapshot of the `TicketInventory::ticketPrice` taken at the time the reservation was placed, to ensure the total price of the "order" remains consistent even if the ticket price changes later (since reservation \(\approx\) an order that has been placed).
+- We need the `Notification` aggregate as a sort of transactional outbox to ensure that notification emails are successfully sent at least once for each relevant domain event. We assume a `NotificationService` is executed periodically to process process, e.g., reservations for ticket inventories after the payment deadline has passed. This transactional outbox avoids sending the same email multiple times for the same event once successful dispatch has been recorded.
 - `TicketInventory` date times:
   - reservation and payment deadlines are tracked for each ticket inventory for each event, so different categories may be subject to different deadlines (e.g., "last-minute" categories may have shorter reservation windows and later payment deadlines).
   - all reservations of the same ticket inventory are subject to the same deadlines
@@ -52,7 +52,7 @@ Diagram notes/justifications:
 
 <div class="centered">
 
-```latex {cmd=true, hide=true, run_on_save=true, modify_source=true}
+```latex {cmd=true, hide=true, run_on_save=false, modify_source=true}
 \documentclass{standalone}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
@@ -65,18 +65,19 @@ Diagram notes/justifications:
       
       \node[invisible node] (start) {};
       \node[main node] (new) [right of=start,below of=start, node distance=2.5cm] {\texttt{new}};
-      \node[main node] (accepted) [right of=new,above of=new] {\large\texttt{accepted}};
-      \node[main node] (rejected) [below of=accepted] {\large \texttt{rejected}};
+      \node[main node] (accepted) [right of=new] {\large\texttt{accepted}};
+      \node[main node] (rejected) [below of=new] {\large \texttt{rejected}};
       \node[end node] (E1) at (rejected) {};
       \node[main node] (paid) [right of=accepted] {\large \texttt{paid}};
       \node[end node] (E2) at (paid) {};
-      \node[main node] (cancelled) [below of=paid] {\large \texttt{cancelled}};
+      \node[main node] (cancelled) [below of=accepted] {\large \texttt{cancelled}};
       \node[end node] (E3) at (cancelled) {};
       
       \path[every node/.style={fill=none,inner sep=3pt}]
           (start) edge node {\large \textit{start}} (new)
           (new) edge node {\large won lottery} (accepted)
               edge node {\large lost lottery} (rejected)
+              edge node {\large cancel} (cancelled)
           (accepted) edge node {\large pay} (paid)
               edge node {\large cancel} (cancelled);
       
@@ -86,16 +87,19 @@ Diagram notes/justifications:
 
 <!-- code_chunk_output -->
 
-![](../tmp/crossnote_pdf-d-fGlmSE/3821eca9675a1438487d371d9cb931c6_1.svg)
+![](../tmp/crossnote_pdf-d-4eUnOj/390de2b403c3f1005db5ddfeb6a67c1f_1.svg)
 
 
 <!-- /code_chunk_output -->
+
 
 </div>
 
 ## g.) Specifications
 
 > Each client cannot reserve tickets for more than 2500 €
+
+\(\implies\) Assumption: "reserved tickets" \(\iff\) *pending* or *unpaid* reservations
 
 This constraint can be enforced using the `ReservationSpecification` class, since it cannot be enforced locally to a single reservation instance and requires knowledge of the client's total reservations.
 
@@ -112,9 +116,12 @@ Conceptually:
 ```ocl
 context ReservationSpecification::isAllowedToPlaceReservation(reservation: Reservation)
   pre: self.reservations.findByClient(reservation.client.id)->forall(r | r.id <> reservation.id)
-  post: result = self.reservations
-    .findByClient(reservation.client.id)->collect(r | r.totalPrice.amountMinor)->sum()
-    + reservation.totalPrice.amountMinor
+  post: result =
+    self.reservations.findByClient(reservation.client.id)
+      ->select(r | r.status = ReservationStatus::new or r.status = ReservationStatus::accepted)
+      ->collect(r | r.ticketCount * r.unitPrice.amountMinor)
+      ->sum()
+    + reservation.ticketCount * reservation.unitPrice.amountMinor
     <= 2500 * 100
 ```
 
@@ -173,6 +180,10 @@ context TicketInventory
 
 ```puml
 @startuml
+class Client  <<Entity>>
+Client : +id: UUID
+Client : ...
+
 class Reservation  <<Entity>>
 Reservation : +id: UUID
 Reservation : +ticketCount: Integer
@@ -186,6 +197,7 @@ TicketInventory : +reservationDeadline: DateTime
 TicketInventory : +paymentDeadline: DateTime
 TicketInventory : +lotteryCompletedAt: DateTime [0..1]
 
+Client "1" <-right- "0..*" Reservation: client
 Reservation "0..*" -right-> "1" TicketInventory: inventory
 @enduml
 ```
@@ -201,14 +213,16 @@ context TicketInventory
     ->sum()
 ```
 
-> &lsqb;Clients&rsqb; can reserve up to 6 tickets (of one particular price category) &lsqb;...&rsqb;
+> &lsqb;Clients&rsqb; can reserve up to 6 tickets (of one particular price category &lsqb;per match&rsqb;) &lsqb;...&rsqb;
 
 ```ocl
 context Reservation
   inv: self.ticketCount > 0 and self.ticketCount <= 6
-  inv: Reservation.allInstances()->forall(r1, r2 | 
-    r1.client = r2.client and r1 <> r2 
-    implies r1.inventory <> r2.inventory)
+  inv: Reservation.allInstances()
+    ->select(r | r.status <> ReservationStatus::cancelled)
+    ->forall(r1, r2 | 
+      r1.client = r2.client and r1 <> r2 
+      implies r1.inventory.match <> r2.inventory.match)
 ```
 
-\(\implies\) Any two distinct reservations made by the same client must be for different ticket inventories (where one ticket inventory corresponds to the set of available tickets for a particular event and price category).
+\(\implies\) Any two distinct, non-cancelled reservations made by the same client must be for some price category of different matches.
