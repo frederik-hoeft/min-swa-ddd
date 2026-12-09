@@ -59,7 +59,7 @@ Diagram notes/justifications:
 
 <div class="centered">
 
-```latex {cmd=true, hide=true, run_on_save=true, modify_source=true}
+```latex {cmd=true, hide=true, run_on_save=false, modify_source=false}
 \documentclass{standalone}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
@@ -94,7 +94,7 @@ Diagram notes/justifications:
 
 <!-- code_chunk_output -->
 
-![](../tmp/crossnote_pdf-d-9q1yfe/5cbcd3650bf501fd98798fbf62baf377_1.svg)
+![](../tmp/crossnote_pdf-d-4eUnOj/390de2b403c3f1005db5ddfeb6a67c1f_1.svg)
 
 
 <!-- /code_chunk_output -->
@@ -116,6 +116,8 @@ Aggregates encapsulate closely related domain objects and establish explicit own
 
 ## d.) Application Services
 
+Application services orchestrate use cases: they load aggregates via repositories, call domain logic (aggregates, factories, specifications) and persist the results. They hold no business rules themselves. Technical capabilities outside the domain (random numbers, e-mail dispatch) are accessed via interfaces whose implementations live in the infrastructure layer.
+
 ```puml
 @startuml
 class AccountService  <<service>>
@@ -136,18 +138,24 @@ ReservationService : -clients: ClientRepository
 ReservationService : -inventories: TicketInventoryRepository
 ReservationService : -reservations: ReservationRepository
 ReservationService : -reservationFactory: ReservationFactory
+ReservationService : -ticketFactory: TicketFactory
 ReservationService : -reservationSpecification: ReservationSpecification
 ReservationService : +reserveTickets(matchId: Uuid, clientId: Uuid, category: TicketCategory, quantity: Integer): Reservation
 ReservationService : +cancelReservation(reservationId: Uuid): void
-ReservationService : +reduceTicketCount(reservationId: Uuid, newCount: Integer): Reservation[]
-ReservationService : +search(clientId: Uuid, matchName: String): void
+ReservationService : +reduceTicketCount(reservationId: Uuid, newCount: Integer): Reservation
+ReservationService : +search(clientId: Uuid, matchName: String): Reservation[]
 ReservationService : +processPayment(reservationId: Uuid): void
+ReservationService : +resendTickets(reservationId: Uuid): void
 @enduml
 ```
 
-Coordinates reservation creation (`ReservationFactory`), validation (`ReservationSpecification`), and persistence (`ReservationRepository`) and manages the reservation lifecycle.
+Coordinates the reservation lifecycle (use cases 1 and 3):
 
-`ReservationService::processPayment(...)` materializes (creates + persists) the `Ticket` instances into `Reservation::tickets`.
+- `reserveTickets(...)` resolves the `TicketInventory` via `getByMatchAndCategory(...)`, creates the reservation with the `ReservationFactory`, checks the 2500 € limit with the `ReservationSpecification`, and persists it.
+- `cancelReservation(...)` and `reduceTicketCount(...)` are only allowed while the reservation is in state `new` or `accepted`.
+- `search(...)` uses `ReservationRepository::findByClient(...)` instead of a navigation from `Client`.
+- `processPayment(...)` sets the status to `paid` and materializes the `Ticket` instances via the `TicketFactory` into `Reservation::tickets`.
+- `resendTickets(...)` allows a client to request his/her tickets again (e.g., if the email did not arrive) by scheduling a new `ticketDelivery` notification.
 
 ---
 
@@ -157,11 +165,12 @@ class LotteryService  <<service>>
 LotteryService : -inventories: TicketInventoryRepository
 LotteryService : -reservations: ReservationRepository
 LotteryService : -notificationService: NotificationService
+LotteryService : -random: RandomSource
 LotteryService : +process(inventoryId: Uuid): void
 @enduml
 ```
 
-Retrieves and processes relevant reservations for the specified inventory, runs the lottery, and uses the notification service to schedule notifications. Manages the transaction in which the following are committed: `TicketInventory::lotteryCompletedAt`, reservation state updates, related notifications (transactional outbox). Called by some background service when the `TicketInventory::reservationDeadline` has passed.
+Retrieves and processes relevant reservations (state `new`) for the specified inventory, draws the winners using the `RandomSource` until the capacity of the inventory is used up, and uses the notification service to schedule notifications. Reservations are won or lost as a whole (no partial allocation), so that the group can sit together. Manages the transaction in which the following are committed: `TicketInventory::lotteryCompletedAt`, reservation state updates (`accepted`/`rejected`), related notifications (transactional outbox). Called by some background service when the `TicketInventory::reservationDeadline` has passed (inventories are found via `TicketInventoryRepository::findLotteryDue(...)`).
 
 ---
 
@@ -169,25 +178,43 @@ Retrieves and processes relevant reservations for the specified inventory, runs 
 @startuml
 class NotificationService <<service>>
 NotificationService : -notifications: NotificationRepository
-NotificationService : -reservations: ReservationRepository
 NotificationService : -notificationFactory: NotificationFactory
+NotificationService : -reservations: ReservationRepository
+NotificationService : -inventories: TicketInventoryRepository
+NotificationService : -mailGateway: MailGateway
 NotificationService : +scheduleNotifyStatusChanged(reservations: Reservation[]): void
-NotificationService : +scheduleNotifyPaymentDeadlinePassed(): void
-NotificationService : +tryProcessOne(): boolean
+NotificationService : +scheduleTicketDeliveries(inventoryId: Uuid): void
+NotificationService : +schedulePaymentReminders(inventoryId: Uuid): void
+NotificationService : +dispatchPending(): void
 @enduml
 ```
 
-`scheduleNotifyStatusChanged` bulk inserts notifications for the provided reservations, depending on their status (i.e., `NotificationType::reservationAccepted` or `NotificationType::reservationRejected`).
-`scheduleNotifyPaymentDeadlinePassed` anti-joins `Reservation` instances that have passed their payment deadline but do not have a corresponding `paymentReminder` or `ticketDelivery` notification and schedules (creates) notifications for them accordingly.
-`tryProcessOne()` is expected to be called repeatedly by a worker process to look for eligible notifications to process: it looks for a notification that is eligible (has not exhausted its processing attempts, is not completed yet, and meets any other criteria for processing), attempts to process it, and returns `true` if a notification was successfully processed, or `false` otherwise to allow the worker to exponentially back off when there is currently no work to be done.
+Implements the transactional outbox for use cases 2 and 4:
+
+- `scheduleNotifyStatusChanged(...)` creates `reservationAccepted` or `reservationRejected` notifications after the lottery (the accepted ones include the payment deadline).
+- `scheduleTicketDeliveries(...)` and `schedulePaymentReminders(...)` are called periodically after `TicketInventory::paymentDeadline` has passed: paid reservations get a `ticketDelivery` notification, accepted but unpaid reservations a `paymentReminder`. Per reservation and notification type at most one notification is created, which makes repeated runs idempotent.
+- `dispatchPending()` repeatedly calls `NotificationRepository::acquireEligible()`, sends the e-mail via the `MailGateway` (for `ticketDelivery` with the tickets as attachment), and records success or a failed attempt on the notification. Since successful dispatch is tracked in the `Notification`, no additional `sent` status is needed on `Reservation`.
+
+---
+
+```puml
+@startuml
+interface RandomSource <<gateway>>
+RandomSource : +nextInt(bound: Integer): Integer
+
+interface MailGateway <<gateway>>
+MailGateway : +send(to: EmailAddress, subject: String, body: String, attachments: Ticket[]): void
+@enduml
+```
+
+Technical interfaces used by the services above. `RandomSource` makes the lottery testable (deterministic implementation in tests) and keeps the domain independent of a concrete random number generator. `MailGateway` hides the e-mail infrastructure; failures are reported as exceptions so that `dispatchPending()` can record the failed attempt.
+
+**Assumption:** Matches and ticket inventories are set up by the organiser outside the four use cases (e.g., via data import, using `TicketInventoryFactory`); therefore no application service is modelled for their creation.
+
 
 ## e.) Repositories
 
-> [!WARNING]
-> TODO:
-> (this is a bit messy at the moment, because we're routing reads and writes through the repositories, so repositories currently contain/know about specialized queries required by random consumer services; usually, we'd use CQRS here to split writes that operate on the repository/write ownership from specialized read queries that every service can define separately)  
-> But also, afaik he didn't talk about CQRS in the lecture, right?  
-> Also: remove this note 
+Each aggregate root has exactly one repository: `Client`, `Reservation`, `Match`, `TicketInventory` and `Notification`. The interfaces belong to the domain layer; implementations are infrastructure concerns. Value objects (`PostalAddress`, `EmailAddress`, `CreditCard`, `Money`, `TicketCategory`) have no repository since they are persisted as part of their owning aggregate. `Ticket` has none either, since it is not an aggregate root and is only reachable via `Reservation::tickets`. Reservations are never deleted; cancellation is modelled by the status `cancelled`, so no `remove` operation is needed.
 
 ```puml
 @startuml
@@ -212,20 +239,42 @@ ClientRepository : +save(client: Client): void
 
 ```puml
 @startuml
-class NotificationRepository <<repository>>
-NotificationRepository : +getById(id: Uuid): Client
-NotificationRepository : +acquireEligible(): Notification?
-NotificationRepository : +save(client: Notification): void
+class MatchRepository <<repository>>
+MatchRepository : +getById(id: Uuid): Match
+MatchRepository : +findAll(): Match[]
+MatchRepository : +save(match: Match): void
 @enduml
-  ```
+```
 
-`acquireEligible()` retrieves a notification that is eligible for processing (attempts not yet exhausted, etc.), if any. If no eligible notifications exist, it returns `null` (or equivalent).
+```puml
+@startuml
+class TicketInventoryRepository <<repository>>
+TicketInventoryRepository : +getById(id: Uuid): TicketInventory
+TicketInventoryRepository : +getByMatchAndCategory(matchId: Uuid, category: TicketCategory): TicketInventory
+TicketInventoryRepository : +findLotteryDue(now: DateTime): TicketInventory[]
+TicketInventoryRepository : +findPaymentDeadlinePassed(now: DateTime): TicketInventory[]
+TicketInventoryRepository : +save(inventory: TicketInventory): void
+@enduml
+```
+
+`getByMatchAndCategory(...)` resolves the inventory a client reserves tickets for (`ReservationService::reserveTickets`). `findLotteryDue(...)` returns all inventories whose reservation deadline has passed and whose `lotteryCompletedAt` is still unset; it is used by the background job that triggers `LotteryService::process(...)`. `findPaymentDeadlinePassed(...)` returns all inventories whose payment deadline has passed and whose lottery has been completed; it is used by the periodic background job that triggers `NotificationService::scheduleTicketDeliveries(...)` and `NotificationService::schedulePaymentReminders(...)`. Since these methods are idempotent (at most one notification per reservation and type), inventories may be returned again in later runs without side effects.
+
+`getByMatchAndCategory(...)` resolves the inventory a client reserves tickets for (`ReservationService::reserveTickets`). `findLotteryDue(...)` returns all inventories whose reservation deadline has passed and whose `lotteryCompletedAt` is still unset; it is used by the background job that triggers `LotteryService::process(...)`.
+
+```puml
+@startuml
+class NotificationRepository <<repository>>
+NotificationRepository : +getById(id: Uuid): Notification
+NotificationRepository : +acquireEligible(): Notification?
+NotificationRepository : +save(notification: Notification): void
+@enduml
+```
+
+`acquireEligible()` retrieves a notification that is eligible for processing (not yet successfully dispatched, attempts not yet exhausted), if any. If no eligible notifications exist, it returns `null` (or equivalent).
 
 ## f.) Factories
 
-> [!WARNING]
-> TODO:
-> (Not sure when DDD requires factories and when you can just call the constructor), also: remove this note when done :upside_down_face:
+Factories encapsulate the creation of objects whose construction involves more than simple assignment, so that no object can come into existence in an invalid state. Creation of simple aggregates without non-local invariants (`Client`, see `AccountService`) uses the constructor directly. Invariants that span several aggregates and require repository access (e.g., the 2500 € limit) are not checked in factories but in the `ReservationSpecification`, which `ReservationService` calls before persisting.
 
 ```puml
 @startuml
@@ -234,12 +283,34 @@ ReservationFactory : + create(client: Client, inventory: TicketInventory, ticket
 @enduml
 ```
 
+Assigns a new UUID, sets the status to `new`, snapshots `unitPrice` from `TicketInventory::ticketPrice` and enforces the local invariant `1 <= ticketCount <= 6`. References to `Client` and `TicketInventory` are stored as aggregate root references.
+
 ```puml
 @startuml
 class TicketInventoryFactory  <<factory>>
-TicketInventoryFactory : + create(match: Match, capacity: Integer, category: TicketCategory, reservationDeadline: DateTime, paymentDeadline: DateTime): TicketInventory
+TicketInventoryFactory : + create(match: Match, capacity: Integer, category: TicketCategory, ticketPrice: Money, reservationDeadline: DateTime, paymentDeadline: DateTime): TicketInventory
 @enduml
 ```
+
+Creates a ticket inventory with `lotteryCompletedAt` unset and ensures `capacity >= 0` and `reservationDeadline < paymentDeadline`. Uniqueness of the category per match is a non-local invariant and is checked via `TicketInventoryRepository` by the caller.
+
+```puml
+@startuml
+class TicketFactory  <<factory>>
+TicketFactory : + createFor(reservation: Reservation): Ticket[]
+@enduml
+```
+
+Precondition: the reservation has the status `paid`. Creates exactly `Reservation::ticketCount` tickets, each with its own UUID and a unique `validationCode` (e.g., for validation at the stadium entrance). Called by `ReservationService::processPayment(...)`, which stores the result in `Reservation::tickets`. This keeps code generation out of the `Reservation` entity.
+
+```puml
+@startuml
+class NotificationFactory  <<factory>>
+NotificationFactory : + create(reservation: Reservation, type: NotificationType): Notification
+@enduml
+```
+
+Creates a pending notification (outbox entry) for a reservation with a new UUID, `createdAt` set to the current time, `retryCount = 0` and no `succeededAt`/`lastAttemptAt`. Called by `NotificationService` in the same transaction as the corresponding state change, so no status change is lost.
 
 ## g.) Specifications
 
