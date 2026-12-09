@@ -59,7 +59,7 @@ Diagram notes/justifications:
 
 <div class="centered">
 
-```latex {cmd=true, hide=true, run_on_save=false, modify_source=false}
+```latex {cmd=true, hide=true, run_on_save=true, modify_source=true}
 \documentclass{standalone}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
@@ -94,7 +94,7 @@ Diagram notes/justifications:
 
 <!-- code_chunk_output -->
 
-![](../tmp/crossnote_pdf-d-4eUnOj/390de2b403c3f1005db5ddfeb6a67c1f_1.svg)
+![](../tmp/crossnote_pdf-d-9q1yfe/5cbcd3650bf501fd98798fbf62baf377_1.svg)
 
 
 <!-- /code_chunk_output -->
