@@ -20,7 +20,10 @@ decisions in a document.*
 
 <!-- code_chunk_output -->
 
-- [abc.) Entity-Aggregate Diagram](#abc-entity-aggregate-diagram)
+- [Entity-Aggregate Diagram](#entity-aggregate-diagram)
+  - [a.) Entity and value object classification](#a-entity-and-value-object-classification)
+  - [b.) Association simplification](#b-association-simplification)
+  - [c.) Aggregate decomposition](#c-aggregate-decomposition)
 - [g.) Specifications](#g-specifications)
 - [h.) Additional Invariants](#h-additional-invariants)
 
@@ -28,7 +31,7 @@ decisions in a document.*
 
 ---
 
-## abc.) Entity-Aggregate Diagram
+## Entity-Aggregate Diagram
 
 ![](./assets/export/entity-aggregate-diagram.pdf)
 
@@ -39,7 +42,7 @@ Entity overview:
   - the price per ticket is individually configurable for each ticket inventory (where the ordering of ticket prices should match the corresponding price categories in the stadium). But different matches may still have different prices even if the categories stay the same. For example: a final match may have higher prices than a group stage match for the same seat/pricing category.
 - `Reservation` - represents the "connection table" between a `Client` and a `TicketInventory`, tracking the number of *requested* tickets for the specific category (= inventory instance).
 - `Ticket` - represents an individual *materialized* ticket that has been issued/sold for a specific reservation (only possible after the reservation has been accepted/won the lottery and payment has been completed).
-- `Notification` - a transactional outbox to ensure that notification emails are sent at least once for each relevant domain event, tracks delivery attempts and status for each notification, and ensures that successfully sent notifications are not sent again.
+- `Notification` - stores persistent notification requests and serves as a transactional outbox. It tracks dispatch attempts and successful dispatch and allows retries independently of the originating domain operation.
 
 Diagram notes/justifications:
 - `Reservation::unitPrice` represents a snapshot of the `TicketInventory::ticketPrice` taken at the time the reservation was placed, to ensure the total price of the "order" remains consistent even if the ticket price changes later (since reservation \(\approx\) an order that has been placed).
@@ -48,6 +51,7 @@ Diagram notes/justifications:
   - reservation and payment deadlines are tracked for each ticket inventory for each event, so different categories may be subject to different deadlines (e.g., "last-minute" categories may have shorter reservation windows and later payment deadlines).
   - all reservations of the same ticket inventory are subject to the same deadlines
   - `lotteryCompletedAt` keeps track of whether the lottery service has already processed this ticket inventory instance (idempotent check to avoid re-processing every time the lottery service runs); the completion timestamp must be persisted at the same time or after the state of associated reservations has been updated. If transactional update across aggregate boundaries is not possible, then at least all reservations must be updated atomically and reservations must be idempotent to repeated lotteries / illegal state transitions (lottery must require the `ReservationStatus::new` state). In that case `lotteryCompletedAt` serves as a cheap marker to avoid more expensive checks across all associated reservations.
+    - `Notification` requests must be similarly created in the same transaction as the corresponding state updates, or eventual consistency between `Reservation` and `Notifications` must be otherwise guaranteed (e.g., via reliable at-least-once event message delivery between them), depending on where the consistency boundaries are drawn.
 - `Reservation::status` lifecycle:
 
 <div class="centered">
@@ -95,6 +99,18 @@ Diagram notes/justifications:
 
 </div>
 
+
+### a.) Entity and value object classification 
+
+Entities represent individually identifiable domain objects with independent identity and relevant lifecycles. Value objects such as `PostalAddress`, `EmailAddress`, `CreditCard`, `Money` and `TicketCategory` describe properties of entities and are distinguished by their attribute values rather than independent identities.
+
+### b.) Association simplification
+
+Associations are predominantly navigable from dependent entities towards referenced entities. Reverse collection navigations are omitted where they are not required for domain behavior. Repositories can provide reverse lookups without introducing additional navigational dependencies into the domain model.
+
+### c.) Aggregate decomposition
+Aggregates encapsulate closely related domain objects and establish explicit ownership boundaries. `Client`, `Reservation`, `Match`, `TicketInventory` and `Notification` are aggregate roots. Issued tickets belong exclusively to their corresponding reservation, while notifications have an independent delivery lifecycle. Cross-aggregate entity associations exclusively reference aggregate roots. We opted to model `Ticket` as an entity since in practice it would require some form of identity, e.g., for ticket validation at the entrance of the stadium. For now, tickets are only accessible via `Reservation::tickets`; if needed, the `Reservation` (aggregate root) repository could provide a shortcut to retrieve a specific ticket for a given reservation, rather than always fetching all tickets for no reason.
+
 ## g.) Specifications
 
 > Each client cannot reserve tickets for more than 2500 €
@@ -115,7 +131,7 @@ Conceptually:
 
 ```ocl
 context ReservationSpecification::isAllowedToPlaceReservation(reservation: Reservation)
-  pre: self.reservations.findByClient(reservation.client.id)->forall(r | r.id <> reservation.id)
+  pre: self.reservations.findByClient(reservation.client.id)->forAll(r | r.id <> reservation.id)
   post: result =
     self.reservations.findByClient(reservation.client.id)
       ->select(r | r.status = ReservationStatus::new or r.status = ReservationStatus::accepted)
@@ -219,7 +235,7 @@ context Reservation
   inv: self.ticketCount > 0 and self.ticketCount <= 6
   inv: Reservation.allInstances()
     ->select(r | r.status <> ReservationStatus::cancelled)
-    ->forall(r1, r2 | 
+    ->forAll(r1, r2 | 
       r1.client = r2.client and r1 <> r2 
       implies r1.inventory.match <> r2.inventory.match)
 ```
