@@ -234,7 +234,7 @@ context TicketInventory
 context Reservation
   inv: self.ticketCount > 0 and self.ticketCount <= 6
   inv: Reservation.allInstances()
-    ->select(r | r.status <> ReservationStatus::cancelled)
+    ->select(r | r.status <> ReservationStatus::cancelled and r.status <> ReservationStatus::rejected)
     ->forAll(r1, r2 | 
       r1.client = r2.client and r1 <> r2 
       implies r1.inventory.match <> r2.inventory.match)
