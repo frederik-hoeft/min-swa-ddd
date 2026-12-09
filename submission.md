@@ -47,7 +47,7 @@ Diagram notes/justifications:
 - `TicketInventory` date times:
   - reservation and payment deadlines are tracked for each ticket inventory for each event, so different categories may be subject to different deadlines (e.g., "last-minute" categories may have shorter reservation windows and later payment deadlines).
   - all reservations of the same ticket inventory are subject to the same deadlines
-  - `lotteryCompletedAt` keeps track of whether the lottery service has already processed this ticket inventory instance (idempotent check to avoid re-processing every time the lottery service runs).
+  - `lotteryCompletedAt` keeps track of whether the lottery service has already processed this ticket inventory instance (idempotent check to avoid re-processing every time the lottery service runs); the completion timestamp must be persisted at the same time or after the state of associated reservations has been updated. If transactional update across aggregate boundaries is not possible, then at least all reservations must be updated atomically and reservations must be idempotent to repeated lotteries / illegal state transitions (lottery must require the `ReservationStatus::new` state). In that case `lotteryCompletedAt` serves as a cheap marker to avoid more expensive checks across all associated reservations.
 - `Reservation::status` lifecycle:
 
 <div class="centered">
@@ -188,7 +188,6 @@ class Reservation  <<Entity>>
 Reservation : +id: UUID
 Reservation : +ticketCount: Integer
 Reservation : +status: ReservationStatus
-Reservation : +paymentDeadline: DateTime [0..1]
 
 class TicketInventory  <<Entity>>
 TicketInventory : +id: UUID
