@@ -24,6 +24,9 @@ decisions in a document.*
   - [a.) Entity and value object classification](#a-entity-and-value-object-classification)
   - [b.) Association simplification](#b-association-simplification)
   - [c.) Aggregate decomposition](#c-aggregate-decomposition)
+- [d.) Application Services](#d-application-services)
+- [e.) Repositories](#e-repositories)
+- [f.) Factories](#f-factories)
 - [g.) Specifications](#g-specifications)
 - [h.) Additional Invariants](#h-additional-invariants)
 
@@ -56,7 +59,7 @@ Diagram notes/justifications:
 
 <div class="centered">
 
-```latex {cmd=true, hide=true, run_on_save=false, modify_source=true}
+```latex {cmd=true, hide=true, run_on_save=false, modify_source=false}
 \documentclass{standalone}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc}
@@ -110,6 +113,118 @@ Associations are predominantly navigable from dependent entities towards referen
 
 ### c.) Aggregate decomposition
 Aggregates encapsulate closely related domain objects and establish explicit ownership boundaries. `Client`, `Reservation`, `Match`, `TicketInventory` and `Notification` are aggregate roots. Issued tickets belong exclusively to their corresponding reservation, while notifications have an independent delivery lifecycle. Cross-aggregate entity associations exclusively reference aggregate roots. We opted to model `Ticket` as an entity since in practice it would require some form of identity, e.g., for ticket validation at the entrance of the stadium. For now, tickets are only accessible via `Reservation::tickets`; if needed, the `Reservation` (aggregate root) repository could provide a shortcut to retrieve a specific ticket for a given reservation, rather than always fetching all tickets for no reason.
+
+## d.) Application Services
+
+```puml
+@startuml
+class AccountService  <<service>>
+AccountService : -clients: ClientRepository
+AccountService : +register(email: EmailAddress, password: String, address: PostalAddress, creditCard: CreditCard): Client
+AccountService : +login(email: EmailAddress, password: String): Client
+@enduml
+```
+
+Constructs a new `Client` instance (via constructor, because no complex/non-local invariants here) and saves it to the `ClientRepository` if the email isn't already in use.
+
+---
+
+```puml
+@startuml
+class ReservationService  <<service>>
+ReservationService : -clients: ClientRepository
+ReservationService : -inventories: TicketInventoryRepository
+ReservationService : -reservations: ReservationRepository
+ReservationService : -reservationFactory: ReservationFactory
+ReservationService : -reservationSpecification: ReservationSpecification
+ReservationService : +reserveTickets(matchId: Uuid, clientId: Uuid, category: TicketCategory, quantity: Integer): Reservation
+ReservationService : +cancelReservation(reservationId: Uuid): void
+ReservationService : +reduceTicketCount(reservationId: Uuid, newCount: Integer): Reservation[]
+ReservationService : +search(clientId: Uuid, matchName: String): void
+ReservationService : +processPayment(reservationId: Uuid): void
+@enduml
+```
+
+Coordinates reservation creation (`ReservationFactory`), validation (`ReservationSpecification`), and persistence (`ReservationRepository`) and manages the reservation lifecycle.
+
+`ReservationService::processPayment(...)` materializes (creates + persists) the `Ticket` instances into `Reservation::tickets`.
+
+---
+
+```puml
+@startuml
+class LotteryService  <<service>>
+LotteryService : -inventories: TicketInventoryRepository
+LotteryService : -reservations: ReservationRepository
+LotteryService : -notificationService: NotificationService
+LotteryService : +process(inventoryId: Uuid): void
+@enduml
+```
+
+Retrieves and processes relevant reservations for the specified inventory, runs the lottery, and uses the notification service to schedule notifications. Manages the transaction in which the following are committed: `TicketInventory::lotteryCompletedAt`, reservation state updates, related notifications (transactional outbox). Called by some background service when the `TicketInventory::reservationDeadline` has passed.
+
+---
+
+```puml
+@startuml
+class NotificationService <<service>>
+NotificationService : -notifications: NotificationRepository
+NotificationService : -notificationFactory: NotificationFactory
+NotificationService : +scheduleNotifyStatusChanged(reservations: Reservation[]): void
+
+@enduml
+```
+
+
+## e.) Repositories
+
+```puml
+@startuml
+class ReservationRepository <<repository>>
+ReservationRepository : +getById(id: Uuid): Reservation
+ReservationRepository : +findByClient(clientId: Uuid): Reservation[]
+ReservationRepository : +findByClient(clientId: Uuid, matchName: String): Reservation[]
+ReservationRepository : +findByInventory(inventoryId: Uuid): Reservation[]
+ReservationRepository : +findByInventory(inventoryId: Uuid, allowedStates: Set<ReservationStatus>): Reservation[]
+ReservationRepository : +save(reservation: Reservation): void
+@enduml
+```
+
+```puml
+@startuml
+class ClientRepository <<repository>>
+ClientRepository : +getById(id: Uuid): Client
+ClientRepository : +getByEmail(email: EmailAddress): Client
+ClientRepository : +save(client: Client): void
+@enduml
+```
+
+```puml
+@startuml
+class NotificationRepository <<repository>>
+NotificationRepository : +getById(id: Uuid): Client
+NotificationRepository : +acquireEligible(): Notification?
+NotificationRepository : +save(client: Notification): void
+@enduml
+  ```
+
+`acquireEligible()` retrieves a notification that is eligible for processing (attempts not yet exhausted, ), if any. If no eligible notifications exist, it returns `null` (or equivalent).
+
+## f.) Factories
+
+```puml
+@startuml
+class ReservationFactory  <<factory>>
+ReservationFactory : + create(client: Client, inventory: TicketInventory, ticketCount: Integer): Reservation
+@enduml
+```
+
+```puml
+@startuml
+class TicketInventoryFactory  <<factory>>
+TicketInventoryFactory : + create(match: Match, capacity: Integer, category: TicketCategory, reservationDeadline: DateTime, paymentDeadline: DateTime): TicketInventory
+@enduml
+```
 
 ## g.) Specifications
 
