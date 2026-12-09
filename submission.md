@@ -169,14 +169,25 @@ Retrieves and processes relevant reservations for the specified inventory, runs 
 @startuml
 class NotificationService <<service>>
 NotificationService : -notifications: NotificationRepository
+NotificationService : -reservations: ReservationRepository
 NotificationService : -notificationFactory: NotificationFactory
 NotificationService : +scheduleNotifyStatusChanged(reservations: Reservation[]): void
-
+NotificationService : +scheduleNotifyPaymentDeadlinePassed(): void
+NotificationService : +tryProcessOne(): boolean
 @enduml
 ```
 
+`scheduleNotifyStatusChanged` bulk inserts notifications for the provided reservations, depending on their status (i.e., `NotificationType::reservationAccepted` or `NotificationType::reservationRejected`).
+`scheduleNotifyPaymentDeadlinePassed` anti-joins `Reservation` instances that have passed their payment deadline but do not have a corresponding `paymentReminder` or `ticketDelivery` notification and schedules (creates) notifications for them accordingly.
+`tryProcessOne()` is expected to be called repeatedly by a worker process to look for eligible notifications to process: it looks for a notification that is eligible (has not exhausted its processing attempts, is not completed yet, and meets any other criteria for processing), attempts to process it, and returns `true` if a notification was successfully processed, or `false` otherwise to allow the worker to exponentially back off when there is currently no work to be done.
 
 ## e.) Repositories
+
+> [!WARNING]
+> TODO:
+> (this is a bit messy at the moment, because we're routing reads and writes through the repositories, so repositories currently contain/know about specialized queries required by random consumer services; usually, we'd use CQRS here to split writes that operate on the repository/write ownership from specialized read queries that every service can define separately)  
+> But also, afaik he didn't talk about CQRS in the lecture, right?  
+> Also: remove this note 
 
 ```puml
 @startuml
@@ -208,9 +219,13 @@ NotificationRepository : +save(client: Notification): void
 @enduml
   ```
 
-`acquireEligible()` retrieves a notification that is eligible for processing (attempts not yet exhausted, ), if any. If no eligible notifications exist, it returns `null` (or equivalent).
+`acquireEligible()` retrieves a notification that is eligible for processing (attempts not yet exhausted, etc.), if any. If no eligible notifications exist, it returns `null` (or equivalent).
 
 ## f.) Factories
+
+> [!WARNING]
+> TODO:
+> (Not sure when DDD requires factories and when you can just call the constructor), also: remove this note when done :upside_down_face:
 
 ```puml
 @startuml
